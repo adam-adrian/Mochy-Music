@@ -10,19 +10,13 @@ import com.mochyy.mochymusic.constants.InnerTubeCookieKey
 import com.mochyy.mochymusic.constants.YtmSyncKey
 import com.mochyy.mochymusic.utils.dataStore
 import com.mochyy.mochymusic.utils.get
-import kotlinx.coroutines.runBlocking
 
-fun Context.isSyncEnabled(): Boolean {
-    return runBlocking {
-        dataStore.get(YtmSyncKey, true) && isUserLoggedIn()
-    }
-}
+fun Context.isSyncEnabled(): Boolean =
+    dataStore.get(YtmSyncKey, true) && isUserLoggedIn()
 
 fun Context.isUserLoggedIn(): Boolean {
-    return runBlocking {
-        val cookie = dataStore[InnerTubeCookieKey] ?: ""
-        hasYouTubeAuthCookie(cookie) && isInternetConnected()
-    }
+    val cookie = dataStore[InnerTubeCookieKey] ?: ""
+    return hasYouTubeAuthCookie(cookie) && isInternetConnected()
 }
 
 fun Context.isInternetConnected(): Boolean {

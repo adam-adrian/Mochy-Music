@@ -22,7 +22,7 @@ internal fun JsonObject.bool(name: String): Boolean? =
 /** a shader's own float uniforms by name, leaving out the ones mochy fills in itself */
 internal fun shaderUniforms(element: JsonElement?, reserved: Set<String>): Map<String, Float> =
     (element as? JsonObject).orEmpty().entries
-        .filter { (name, _) -> UniformName.matches(name) && name !in reserved }
+        .filter { (name, _) -> isValidUniformName(name) && name !in reserved }
         .mapNotNull { (name, value) -> (value as? JsonPrimitive)?.floatOrNull?.takeIf { it.isFinite() }?.let { name to it } }
         .take(MaxUniforms)
         .toMap()
@@ -75,5 +75,15 @@ fun parseHexColor(raw: String?): Color? {
     }
 }
 
-private val UniformName = Regex("[A-Za-z_][A-Za-z0-9_]{0,40}")
+internal fun isValidUniformName(name: String): Boolean {
+    if (name.isEmpty() || name.length > 41) return false
+    val first = name[0]
+    if (first !in 'A'..'Z' && first !in 'a'..'z' && first != '_') return false
+    for (i in 1 until name.length) {
+        val c = name[i]
+        if (c !in 'A'..'Z' && c !in 'a'..'z' && c !in '0'..'9' && c != '_') return false
+    }
+    return true
+}
+
 private const val MaxUniforms = 24

@@ -578,27 +578,93 @@ object LyricsUtils {
 
     // undoes the old syllable split cache format and otherwise only normalises whitespace, it needs the line to realy look syllable split or one stray double space turned i love you baby into iloveyou baby
     internal fun repairRichSyncPlainText(text: String): String {
-        val compacted = text.replace(Regex("[\\t\\u00A0]+"), " ").trim()
-        if (compacted.isBlank()) return compacted
-        if (!Regex(" {2,}").containsMatchIn(compacted)) {
-            return compacted.replace(Regex(" +"), " ")
-        }
-
-        val groups = compacted.split(Regex(" {2,}")).filter { it.isNotBlank() }
-        val multiPiece = groups.count { it.trim().contains(' ') }
-        if (multiPiece * 2 <= groups.size) {
-            return compacted.replace(Regex(" +"), " ")
-        }
-
-        return groups
-            .joinToString(" ") { wordGroup ->
-                val parts = wordGroup.trim().split(Regex(" +")).filter { it.isNotBlank() }
-                if (parts.size > 1 && parts.all { part -> part.length <= 4 && part.any(Char::isLetter) }) {
-                    parts.joinToString("")
-                } else {
-                    wordGroup.trim().replace(Regex(" +"), " ")
-                }
+        val sb = StringBuilder(text.length)
+        var i = 0
+        val n = text.length
+        while (i < n) {
+            val c = text[i]
+            if (c == '\t' || c == '\u00A0') {
+                sb.append(' ')
+                while (i + 1 < n && (text[i + 1] == '\t' || text[i + 1] == '\u00A0')) i++
+            } else {
+                sb.append(c)
             }
+            i++
+        }
+        val compacted = sb.toString().trim()
+        if (compacted.isBlank()) return compacted
+        if (!compacted.contains("  ")) {
+            return collapseSingleSpaces(compacted)
+        }
+
+        val groups = splitOnDoubleSpaces(compacted)
+        val multiPiece = groups.count { it.contains(' ') }
+        if (multiPiece * 2 <= groups.size) {
+            return collapseSingleSpaces(compacted)
+        }
+
+        return groups.joinToString(" ") { wordGroup ->
+            val parts = splitOnSpaces(wordGroup)
+            if (parts.size > 1 && parts.all { part -> part.length <= 4 && part.any(Char::isLetter) }) {
+                parts.joinToString("")
+            } else {
+                collapseSingleSpaces(wordGroup)
+            }
+        }
+    }
+
+    private fun collapseSingleSpaces(s: String): String {
+        val out = StringBuilder(s.length)
+        var inSpace = false
+        for (i in 0 until s.length) {
+            val c = s[i]
+            if (c == ' ') {
+                if (!inSpace) {
+                    out.append(' ')
+                    inSpace = true
+                }
+            } else {
+                out.append(c)
+                inSpace = false
+            }
+        }
+        return out.toString()
+    }
+
+    private fun splitOnDoubleSpaces(s: String): List<String> {
+        val groups = ArrayList<String>()
+        var start = 0
+        var i = 0
+        val n = s.length
+        while (i < n) {
+            if (s[i] == ' ' && i + 1 < n && s[i + 1] == ' ') {
+                val piece = s.substring(start, i).trim()
+                if (piece.isNotEmpty()) groups.add(piece)
+                while (i < n && s[i] == ' ') i++
+                start = i
+            } else {
+                i++
+            }
+        }
+        if (start < n) {
+            val piece = s.substring(start).trim()
+            if (piece.isNotEmpty()) groups.add(piece)
+        }
+        return groups
+    }
+
+    private fun splitOnSpaces(s: String): List<String> {
+        val parts = ArrayList<String>()
+        var i = 0
+        val n = s.length
+        while (i < n) {
+            while (i < n && s[i] == ' ') i++
+            if (i >= n) break
+            val start = i
+            while (i < n && s[i] != ' ') i++
+            parts.add(s.substring(start, i))
+        }
+        return parts
     }
 
     private fun parseRichSyncWords(content: String, currentIndex: Int, allLines: List<String>): List<WordTimestamp>? {

@@ -207,9 +207,8 @@ internal object AppFonts {
             probedSystemCaps = caps
             val store = context.dataStore
             store.data.map { it.storedSnapshot() }.distinctUntilChanged()
-                .onEach {
+                .onEach { snapshot ->
                     lock.withLock {
-                        val snapshot = store.data.first().storedSnapshot()
                         val config = resolveConfig(context, snapshot)
                         publish(context, config, caps)
                         cleanFiles(context, config)

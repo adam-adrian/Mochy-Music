@@ -72,17 +72,22 @@ object AppLanguage {
     // migrate a legacy choice from befor android 13 once unless the platform already has an override, android's per app setting is then the only authority on 13 and up including system settings
     fun initialize(application: Application) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val prefs = runBlocking(Dispatchers.IO) { application.dataStore.data.first() }
-            if (prefs[migratedToPlatformKey] != true) {
-                val previous = prefs[AppLanguageKey]
-                // Mark first, so a platform-triggered recreation cannot repeat migration.
-                runBlocking(Dispatchers.IO) {
-                    application.dataStore.edit { it[migratedToPlatformKey] = true }
+            // fast file marker skips blocking main-thread DataStore/KeyStore reads on every subsequent cold start
+            val marker = java.io.File(application.noBackupFilesDir, "app_language_migrated")
+            if (!marker.exists()) {
+                val prefs = runBlocking(Dispatchers.IO) { application.dataStore.data.first() }
+                if (prefs[migratedToPlatformKey] != true) {
+                    val previous = prefs[AppLanguageKey]
+                    // Mark first, so a platform-triggered recreation cannot repeat migration.
+                    runBlocking(Dispatchers.IO) {
+                        application.dataStore.edit { it[migratedToPlatformKey] = true }
+                    }
+                    val manager = application.getSystemService(LocaleManager::class.java)
+                    if (manager.applicationLocales.isEmpty && !previous.isNullOrBlank() && previous != SYSTEM_DEFAULT) {
+                        manager.applicationLocales = LocaleList.forLanguageTags(previous)
+                    }
                 }
-                val manager = application.getSystemService(LocaleManager::class.java)
-                if (manager.applicationLocales.isEmpty && !previous.isNullOrBlank() && previous != SYSTEM_DEFAULT) {
-                    manager.applicationLocales = LocaleList.forLanguageTags(previous)
-                }
+                runCatching { marker.createNewFile() }
             }
         }
         refreshApplicationResources(application)

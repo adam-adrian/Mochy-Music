@@ -36,6 +36,7 @@ object AppMemory {
             }
             level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> {
                 imageCache?.trimToSize(imageCache.size / 2)
+                BlurEffectCache.clear()
                 LyricsUtils.releaseKuromoji()
                 scope.launch(Dispatchers.IO) {
                     runCatching { SQLiteDatabase.releaseMemory() }

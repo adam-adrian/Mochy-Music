@@ -148,7 +148,7 @@ internal object SkinThemeParser {
         (element as? JsonObject).orEmpty().entries
             .mapNotNull { (name, value) ->
                 val key = (value as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.startsWith("$") }?.drop(1)
-                key?.takeIf { it.isNotBlank() && name !in ThemeUniforms && UniformName.matches(name) }?.let { name to it.take(60) }
+                key?.takeIf { it.isNotBlank() && name !in ThemeUniforms && isValidUniformName(name) }?.let { name to it.take(60) }
             }
             .take(MaxSettingUniforms)
             .toMap()
@@ -192,7 +192,6 @@ internal object SkinThemeParser {
     val ThemeUniforms = setOf("content", "size", "density", "time", "progress", "ink", "paper", "accent")
 
     private val ShaderKinds = listOf(".agsl", ".sksl")
-    private val UniformName = Regex("[A-Za-z_][A-Za-z0-9_]{0,40}")
     private const val MaxSettingUniforms = 12
     private const val MaxShaders = 4
     private const val MaxLines = 12

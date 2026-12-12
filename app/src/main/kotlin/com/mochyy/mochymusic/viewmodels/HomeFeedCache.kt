@@ -8,7 +8,10 @@ import com.mochyy.mochymusic.utils.HomeVideo
 import com.mochyy.mochymusic.module.catalog.CatalogItem
 import com.mochyy.mochymusic.module.catalog.ExplorePage
 import com.mochyy.mochymusic.module.catalog.HomePage
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromStream
+import kotlinx.serialization.json.encodeToStream
 import java.io.File
 
 // stores each feed payload in its own cache file instead of SharedPreferences so megabytes of json aren't pinned in heap forever
@@ -38,11 +41,15 @@ class HomeFeedCache(context: Context) {
     fun loadCategories(): List<HomeCategory>? = load(KEY_CATEGORIES)
     fun saveCategories(value: List<HomeCategory>) = save(KEY_CATEGORIES, value)
 
+    @OptIn(ExperimentalSerializationApi::class)
     private inline fun <reified T> load(key: String): T? {
         val file = File(dir, "$key.json")
-        val raw = runCatching { if (file.isFile) file.readText() else null }.getOrNull()
-            ?: migrateLegacy(key, file)
-            ?: return null
+        if (file.isFile) {
+            return runCatching {
+                file.inputStream().buffered().use { json.decodeFromStream<T>(it) }
+            }.getOrNull()
+        }
+        val raw = migrateLegacy(key, file) ?: return null
         return try {
             json.decodeFromString<T>(raw)
         } catch (_: Exception) {
@@ -50,14 +57,14 @@ class HomeFeedCache(context: Context) {
         }
     }
 
+    @OptIn(ExperimentalSerializationApi::class)
     private inline fun <reified T> save(key: String, value: T) {
         try {
-            val encoded = json.encodeToString(value)
             val tmp = File(dir, "$key.json.tmp")
             val target = File(dir, "$key.json")
-            tmp.writeText(encoded)
+            tmp.outputStream().buffered().use { json.encodeToStream(value, it) }
             if (!tmp.renameTo(target)) {
-                target.writeText(encoded)
+                target.outputStream().buffered().use { json.encodeToStream(value, it) }
                 tmp.delete()
             }
         } catch (_: Exception) {

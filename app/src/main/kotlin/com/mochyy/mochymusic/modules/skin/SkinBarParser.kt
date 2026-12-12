@@ -60,7 +60,7 @@ internal object SkinBarParser {
         val o = element as? JsonObject
         val name = (element as? JsonPrimitive)?.contentOrNull ?: o?.string("tab")
         val target = name?.let(::mochyTab)?.let(BarTarget::Tab)
-            ?: o?.string("page")?.lowercase()?.takeIf { PageId.matches(it) }?.let(BarTarget::Page)
+            ?: o?.string("page")?.lowercase()?.takeIf(::isValidPageId)?.let(BarTarget::Page)
             ?: (o?.string("route") ?: (element as? JsonPrimitive)?.contentOrNull?.takeIf { mochyTab(it) == null })
                 ?.let(SafeModuleRoutes::sanitize)
                 ?.let { clean -> if (clean == "home" || clean == "search_input" || clean == "library") BarTarget.Tab(clean) else BarTarget.Route(clean) }
@@ -101,11 +101,18 @@ internal object SkinBarParser {
         return SkinShaderSource(file, shaderUniforms(o["uniforms"], BarUniforms))
     }
 
+    private fun isValidPageId(id: String): Boolean {
+        if (id.isEmpty() || id.length > 40) return false
+        for (c in id) {
+            if (c !in 'a'..'z' && c !in '0'..'9' && c != '_' && c != '-') return false
+        }
+        return true
+    }
+
     private const val SettingsTab = "settings"
     private const val MaxTabs = 6
     private const val DefaultTapMs = 320
     private const val DefaultIdleMs = 2400
-    private val PageId = Regex("[a-z0-9_-]{1,40}")
     // what mochy hands the bar's shader itself
     val BarUniforms = setOf("size", "time", "density", "tabs", "selected", "pill", "pillShown", "pillLift", "pressed", "accent", "chrome")
 }

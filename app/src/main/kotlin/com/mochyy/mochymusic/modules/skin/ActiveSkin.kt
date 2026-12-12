@@ -441,7 +441,7 @@ object ActiveSkin {
                     return@mapNotNull null
                 }
                 val program = if (native) {
-                    SkinProgram(createAgslShader(source), DeclaredUniform.findAll(source).map { it.groupValues[1] }.toSet(), isNative = true)
+                    SkinProgram(createAgslShader(source), findDeclaredUniforms(source), isNative = true)
                 } else {
                     val transpiled = AgslTranspiler.transpile(source) ?: run {
                         if (name !in skin.customLyricShaders) problem("$name: shader has no main(float2) entry point")
@@ -489,7 +489,7 @@ object ActiveSkin {
                 shader = made
                 shaderSource = source
                 // a glass that takes the lit tab's place draws it itself, and mochy leaves its own highlight out
-                shaderDrawsPill = DeclaredUniform.findAll(source).any { it.groupValues[1] == "pill" }
+                shaderDrawsPill = "pill" in findDeclaredUniforms(source)
                 Compiled(made, null, shaderDrawsPill, isNative = true, source = source)
             } else {
                 val transpiled = AgslTranspiler.transpile(source) ?: return Compiled(null, "shader has no main(float2) entry point", isNative = false)
@@ -526,8 +526,55 @@ object ActiveSkin {
     }.onFailure { Timber.tag("ActiveSkin").w(it, "Couldn't load the look's font") }.getOrNull()
 
     private const val MaxShaderBytes = 64 * 1024
-    // "uniform float time;" or "layout(color) uniform half4 played;", the name is what a frame may set
-    internal val DeclaredUniform = Regex("""\buniform\s+\w+\s+(\w+)\s*[;\[]""")
+
+    internal fun findDeclaredUniforms(source: String): Set<String> {
+        val out = HashSet<String>()
+        val n = source.length
+        var i = 0
+        while (i < n) {
+            if (!isShaderWordChar(source[i])) {
+                i++
+                continue
+            }
+            val start = i
+            while (i < n && isShaderWordChar(source[i])) i++
+            if (i - start == 7 && source.regionMatches(start, "uniform", 0, 7)) {
+                val ws1 = skipShaderWs(source, i)
+                if (ws1 > i) {
+                    var j = ws1
+                    while (j < n && isShaderWordChar(source[j])) j++
+                    if (j > ws1) {
+                        val ws2 = skipShaderWs(source, j)
+                        if (ws2 > j) {
+                            var k = ws2
+                            while (k < n && isShaderWordChar(source[k])) k++
+                            if (k > ws2) {
+                                val after = skipShaderWs(source, k)
+                                if (after < n && (source[after] == ';' || source[after] == '[')) {
+                                    out.add(source.substring(ws2, k))
+                                    i = after + 1
+                                    continue
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    private fun isShaderWordChar(c: Char): Boolean =
+        c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '_'
+
+    private fun skipShaderWs(s: String, start: Int): Int {
+        var i = start
+        while (i < s.length && s[i].isWhitespace()) i++
+        return i
+    }
+
+    // kept lazy for external callers like ModulePageShaders without allocating icu regex at startup
+    internal val DeclaredUniform: Regex by lazy { Regex("""\buniform\s+\w+\s+(\w+)\s*[;\[]""") }
 }
 
 /** the look as it's applied: a module with its own player or glass switches to it, and a fixed accent turns the cover-coloured theme off */

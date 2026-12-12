@@ -56,7 +56,7 @@ internal object SkinPlayerParser {
     )
 
     private fun withVariants(o: JsonObject, fallbackName: String, fromZip: Boolean, defaultId: String): SkinPlayer? {
-        val id = o.string("id")?.lowercase()?.takeIf { PlayerId.matches(it) } ?: defaultId
+        val id = o.string("id")?.lowercase()?.takeIf(::isValidId) ?: defaultId
         val base = player(o, fallbackName, fromZip)?.copy(id = id) ?: return null
         val list = (o["variants"] as? JsonArray) ?: (o["substyles"] as? JsonArray)
         val variants = list.orEmpty()
@@ -68,7 +68,7 @@ internal object SkinPlayerParser {
 
     // a sub-style is the base player with its own fields laid over it; styles and keyframes merge by name so it only has to bring what it changes
     private fun variant(base: JsonObject, v: JsonObject, parsed: SkinPlayer, fallbackName: String, fromZip: Boolean): SkinVariant? {
-        val id = v.string("id")?.lowercase()?.takeIf { PlayerId.matches(it) } ?: return null
+        val id = v.string("id")?.lowercase()?.takeIf(::isValidId) ?: return null
         val own = JsonObject(v - "id" - "name" - "values")
         val merged = buildMap {
             putAll(base - "variants" - "substyles")
@@ -114,7 +114,7 @@ internal object SkinPlayerParser {
             menuButton = menuButton(o["menuButton"]),
             header = reader.blocks(o["header"], depth = 1).take(MaxHeader),
             scroll = o.bool("scroll") ?: false,
-            editor = o.string("editor")?.lowercase()?.takeIf { PlayerId.matches(it) },
+            editor = o.string("editor")?.lowercase()?.takeIf(::isValidId),
             size = SkinSize.of(o),
             edit = editParts(o["edit"]),
             menuStyle = SkinExtrasParser.menuStyle(o["menuStyle"] ?: o["menuLook"] ?: o["bubbleMenu"]),
@@ -168,7 +168,7 @@ internal object SkinPlayerParser {
     private fun editParts(element: JsonElement?): List<SkinEditPart> =
         (element as? JsonArray).orEmpty().mapNotNull { item ->
             val o = item as? JsonObject ?: return@mapNotNull null
-            val id = (o.string("part") ?: o.string("id"))?.lowercase()?.takeIf { PlayerId.matches(it) } ?: return@mapNotNull null
+            val id = (o.string("part") ?: o.string("id"))?.lowercase()?.takeIf(::isValidId) ?: return@mapNotNull null
             val settings = (o["settings"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotEmpty)?.take(60) }
             SkinEditPart(
                 id = id,
@@ -285,7 +285,7 @@ internal object SkinPlayerParser {
                     "video", "youtube" -> CoverMedia.Video
                     "auto", "true" -> CoverMedia.Auto
                     else -> name.takeIf {
-                        LoopFile.containsMatchIn(it.substringBefore('?')) &&
+                        isLoopFile(it) &&
                             ".." !in it && '\u0000' !in it &&
                             (!it.contains("://") || ModuleUrlGuard.isSafeRemoteUrl(it))
                     }?.let(CoverMedia::Loop)
@@ -335,7 +335,7 @@ internal object SkinPlayerParser {
             val states = SkinAnimationParser.states(o["states"])
             val transition = SkinAnimationParser.transition(o["transition"]) ?: SkinAnimationParser.DefaultTransition.takeIf { states.isNotEmpty() }
             val triggers = SkinAnimationParser.triggers(o["on"], library)
-            val part = o.string("part")?.lowercase()?.takeIf { PlayerId.matches(it) }
+            val part = o.string("part")?.lowercase()?.takeIf(::isValidId)
             val opacity = (o.float("opacity") ?: 1f).coerceIn(0f, 1f)
             val x = (o.float("x") ?: 0f).coerceIn(-400f, 400f)
             val y = (o.float("y") ?: 0f).coerceIn(-400f, 400f)
@@ -626,9 +626,8 @@ internal object SkinPlayerParser {
             val clean = raw.trim()
             if (clean.equals("{cover}", ignoreCase = true)) return SkinPictureSource.CurrentCover
             if (clean.equals("{prevCover}", ignoreCase = true)) return SkinPictureSource.QueueCover(-1)
-            val next = NextCoverToken.matchEntire(clean)
-            if (next != null) {
-                val offset = next.groupValues[1].toIntOrNull() ?: 1
+            val offset = parseNextCoverOffset(clean)
+            if (offset != null) {
                 return SkinPictureSource.QueueCover(offset)
             }
             return SkinPictureSource.Asset(raw)
@@ -656,7 +655,7 @@ internal object SkinPlayerParser {
 
         // { "type": "path", "d": "M12 2 L22 22 H2 Z", "viewBox": "0 0 24 24", "size": 64, "fill": "accent" }
         private fun vector(o: JsonObject): SkinBlock? {
-            val data = o.string("d")?.trim()?.takeIf { it.length <= MaxPathChars && PathChars.matches(it) } ?: return null
+            val data = o.string("d")?.trim()?.takeIf { it.length <= MaxPathChars && isValidPathData(it) } ?: return null
             val view = o.string("viewBox")?.split(' ', ',')?.mapNotNull { it.trim().toFloatOrNull() }.orEmpty()
             val viewWidth = view.getOrNull(view.size - 2)?.takeIf { it > 0f } ?: 24f
             val viewHeight = view.lastOrNull()?.takeIf { it > 0f && view.size >= 2 } ?: viewWidth
@@ -888,11 +887,53 @@ internal object SkinPlayerParser {
         else -> StackAlign.Center
     }
 
+    private fun isLoopFile(path: String): Boolean {
+        val clean = path.substringBefore('?')
+        return clean.endsWith(".mp4", ignoreCase = true) ||
+            clean.endsWith(".webm", ignoreCase = true) ||
+            clean.endsWith(".m3u8", ignoreCase = true) ||
+            clean.endsWith(".gif", ignoreCase = true) ||
+            clean.endsWith(".webp", ignoreCase = true)
+    }
+
+    private fun isValidPathData(s: String): Boolean {
+        if (s.isEmpty()) return false
+        for (ch in s) {
+            val ok = when (ch) {
+                'M', 'm', 'L', 'l', 'H', 'h', 'V', 'v',
+                'C', 'c', 'S', 's', 'Q', 'q', 'T', 't',
+                'A', 'a', 'Z', 'z',
+                in '0'..'9', 'e', 'E', '.', ',', '+', '-' -> true
+                ' ', '\t', '\n', '\r', '\u000B', '\u000C' -> true
+                else -> false
+            }
+            if (!ok) return false
+        }
+        return true
+    }
+
+    private fun isValidId(s: String): Boolean {
+        if (s.isEmpty() || s.length > 40) return false
+        for (ch in s) {
+            if (ch !in 'a'..'z' && ch !in '0'..'9' && ch != '_' && ch != '-') return false
+        }
+        return true
+    }
+
+    // matches {nextCover} and {next1Cover}..{next10Cover}
+    private fun parseNextCoverOffset(clean: String): Int? {
+        if (clean.length < 11) return null
+        if (!clean.startsWith("{next", ignoreCase = true) || !clean.endsWith("cover}", ignoreCase = true)) return null
+        val mid = clean.substring(5, clean.length - 6)
+        if (mid.isEmpty()) return 1
+        if (mid.length == 1 && mid[0] in '1'..'9') return mid[0] - '0'
+        if (mid == "10") return 10
+        return null
+    }
+
     private val Ambient = SkinBackground.Player(PlayerBackgroundStyle.AMBIENT)
     private val BlurredCover = SkinBackground.Player(PlayerBackgroundStyle.APPLE_MUSIC)
     private val ShaderKinds = listOf(".agsl", ".sksl")
-    // the loops a cover can play: videos mochy streams itself, and pictures android animates
-    private val LoopFile = Regex("""\.(mp4|webm|m3u8|gif|webp)$""", RegexOption.IGNORE_CASE)
     private const val MaxMedia = 4
     private const val MaxBlocks = 40
     private const val MaxDepth = 4
@@ -901,8 +942,6 @@ internal object SkinPlayerParser {
     private const val DefaultEnterMs = 600
     private const val DefaultGlassBlur = 24f
     private const val MaxPathChars = 8000
-    // svg path commands and numbers, nothing else
-    private val PathChars = Regex("""[MmLlHhVvCcSsQqTtAaZz0-9eE.,+\-\s]+""")
     private const val MaxLayers = 4
     private const val MaxCustomise = 12
     private const val MaxStyles = 40
@@ -912,9 +951,6 @@ internal object SkinPlayerParser {
     private const val MaxEditParts = 8
     private const val MaxVariants = 8
     private const val MaxVariantValues = 24
-    private val PlayerId = Regex("[a-z0-9_-]{1,40}")
-    // matches {nextCover} and {next1Cover}..{next10Cover}, with both braces escaped for android's regex engine
-    private val NextCoverToken = Regex("""\{next([1-9]|10)?cover\}""", RegexOption.IGNORE_CASE)
     // a sub-style adds to these by name instead of replacing them whole
     private val MergedKeys = listOf("styles", "keyframes")
     // "style": "mochy" on lyrics or a queue puts mochy's own in the module's layout

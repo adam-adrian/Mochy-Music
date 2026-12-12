@@ -75,7 +75,7 @@ private object PageShaderCache {
             val program = if (native) {
                 SkinProgram(
                     shader = createAgslShader(source),
-                    declared = ActiveSkin.DeclaredUniform.findAll(source).map { it.groupValues[1] }.toSet(),
+                    declared = ActiveSkin.findDeclaredUniforms(source),
                     isNative = true,
                 )
             } else {

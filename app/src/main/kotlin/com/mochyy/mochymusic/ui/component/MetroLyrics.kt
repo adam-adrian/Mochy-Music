@@ -356,15 +356,25 @@ private fun WordLevelCanvasLyrics(
             ?: Typeface.create("sans-serif", Typeface.NORMAL)
     }
     val globalFont = AppFonts.resolvedFor(FontRole.GLOBAL)
+    val fontFamilyResolver = LocalFontFamilyResolver.current
     val glowTypeface = if (globalFont.isDefaultPassThrough) {
         interBoldTypeface
     } else {
-        LocalFontFamilyResolver.current.resolve(
-            fontFamily = lyricStyle.fontFamily,
-            fontWeight = lyricStyle.fontWeight ?: FontWeight.Normal,
-            fontStyle = lyricStyle.fontStyle ?: FontStyle.Normal,
-            fontSynthesis = lyricStyle.fontSynthesis ?: FontSynthesis.All,
-        ).value as Typeface
+        val resolved = remember(
+            fontFamilyResolver,
+            lyricStyle.fontFamily,
+            lyricStyle.fontWeight,
+            lyricStyle.fontStyle,
+            lyricStyle.fontSynthesis,
+        ) {
+            fontFamilyResolver.resolve(
+                fontFamily = lyricStyle.fontFamily,
+                fontWeight = lyricStyle.fontWeight ?: FontWeight.Normal,
+                fontStyle = lyricStyle.fontStyle ?: FontStyle.Normal,
+                fontSynthesis = lyricStyle.fontSynthesis ?: FontSynthesis.All,
+            )
+        }
+        resolved.value as Typeface
     }
     val glowPaint = remember {
         android.graphics.Paint().apply {

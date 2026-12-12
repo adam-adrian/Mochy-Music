@@ -284,22 +284,22 @@ data class SkinPlayer(
     val partIds: Set<String> by lazy { all.mapNotNull { (it as? SkinBlock.Styled)?.part }.toSet() }
 
     /** some words name the stream or the phone, or a condition checks lossless, so mochy only gathers stream details for players that use them */
-    val audio: Boolean by lazy { SkinFlag.Lossless in flags || all.any { it is SkinBlock.Label && SkinAudioField.containsMatchIn(it.value) } }
+    val audio: Boolean by lazy { SkinFlag.Lossless in flags || all.any { it is SkinBlock.Label && containsAudioField(it.value) } }
 
     /** lyrics show somewhere or something moves with them, so the player fetches and parses them */
     val lyrics: Boolean by lazy {
         SkinFlag.Lyrics in flags || SkinFlag.Singing in flags || SkinEvent.Line in events || all.any { block ->
-            block is SkinBlock.Lyrics || (block is SkinBlock.Label && SkinLyricField.containsMatchIn(block.value)) ||
+            block is SkinBlock.Lyrics || (block is SkinBlock.Label && containsLyricField(block.value)) ||
                 (block is SkinBlock.BottomBar && block.kind == BottomBarKind.Cards) ||
                 (block is SkinBlock.Styled && block.timelines.any { it.clock == SkinClock.Line || it.clock == SkinClock.Word })
         }
     }
 
     /** some words name the song's facts ({about}, {genres}…) or a condition checks for them, so mochy looks the song up for this player */
-    val songInfo: Boolean by lazy { SkinFlag.About in flags || all.any { it is SkinBlock.Label && SkinSongInfoField.containsMatchIn(it.value) } }
+    val songInfo: Boolean by lazy { SkinFlag.About in flags || all.any { it is SkinBlock.Label && containsSongInfoField(it.value) } }
 
     /** some words name the time, the queue or what plays next, so mochy follows those for this player */
-    val playerFields: Boolean by lazy { all.any { it is SkinBlock.Label && SkinPlayerField.containsMatchIn(it.value) } }
+    val playerFields: Boolean by lazy { all.any { it is SkinBlock.Label && containsPlayerField(it.value) } }
 
     /** anything in the layout reads what is coming up or before in the queue, so we only collect the queue snapshot when needed */
     val queue: Boolean by lazy {
@@ -307,7 +307,7 @@ data class SkinPlayer(
             block is SkinBlock.QueueList ||
                 (block is SkinBlock.BottomBar && block.kind == BottomBarKind.Cards) ||
                 (block is SkinBlock.Picture && block.source is SkinPictureSource.QueueCover) ||
-                (block is SkinBlock.Label && SkinQueueField.containsMatchIn(block.value))
+                (block is SkinBlock.Label && containsQueueField(block.value))
         }
     }
 }
@@ -322,20 +322,63 @@ data class SkinVariant(val id: String, val name: String, val player: SkinPlayer,
 
 val DefaultMenuButton = SkinMenuButton(MenuSide.End, color = null, fill = null)
 
+private val AudioFieldNames = setOf("codec", "khz", "kbps", "bits", "size", "quality", "device", "volume", "cpu")
+private val LyricFieldNames = setOf("line", "nextline", "prevline", "translation", "word")
+private val SongInfoFieldNames = setOf("about", "genre", "genres", "released", "year", "writers", "producers", "label")
+private val ClockFieldNames = setOf("elapsed", "remaining", "length", "percent", "time", "clock", "date", "shortdate", "hour", "minute", "period")
+
+private fun isQueueFieldToken(raw: String): Boolean {
+    val s = raw.lowercase(java.util.Locale.ROOT)
+    if (s == "prev" || s == "prevartist" || s == "prevlength" ||
+        s == "queue" || s == "queuesize" || s == "queueposition" || s == "queueleft" || s == "queuetitle"
+    ) return true
+    if (!s.startsWith("next")) return false
+    var body = s.removePrefix("next")
+    if (body.endsWith("artist")) body = body.removeSuffix("artist")
+    else if (body.endsWith("length")) body = body.removeSuffix("length")
+    return body.isEmpty() || body == "10" || (body.length == 1 && body[0] in '1'..'9')
+}
+
+private fun containsFieldToken(text: String, match: (String) -> Boolean): Boolean {
+    var i = text.indexOf('{')
+    while (i >= 0 && i + 2 < text.length) {
+        val close = text.indexOf('}', i + 1)
+        if (close < 0) return false
+        val innerOpen = text.indexOf('{', i + 1)
+        if (innerOpen in 0 until close) {
+            i = innerOpen
+            continue
+        }
+        val token = text.substring(i + 1, close)
+        if (match(token)) return true
+        i = text.indexOf('{', close + 1)
+    }
+    return false
+}
+
+private fun containsAudioField(text: String): Boolean = containsFieldToken(text) { it.lowercase(java.util.Locale.ROOT) in AudioFieldNames }
+private fun containsLyricField(text: String): Boolean = containsFieldToken(text) { it.lowercase(java.util.Locale.ROOT) in LyricFieldNames }
+private fun containsSongInfoField(text: String): Boolean = containsFieldToken(text) { it.lowercase(java.util.Locale.ROOT) in SongInfoFieldNames }
+private fun containsQueueField(text: String): Boolean = containsFieldToken(text, ::isQueueFieldToken)
+private fun containsPlayerField(text: String): Boolean = containsFieldToken(text) { token ->
+    token.lowercase(java.util.Locale.ROOT) in ClockFieldNames || isQueueFieldToken(token)
+}
+
+// kept lazy for external renderers without compiling icu regexes during manifest loading
 /** the stream and phone placeholders a text block fills in; android's regex engine needs the closing brace escaped */
-val SkinAudioField = Regex("""\{(codec|khz|kbps|bits|size|quality|device|volume|cpu)\}""", RegexOption.IGNORE_CASE)
+val SkinAudioField: Regex by lazy { Regex("""\{(codec|khz|kbps|bits|size|quality|device|volume|cpu)\}""", RegexOption.IGNORE_CASE) }
 
 /** the lyrics placeholders: the line being sung, the ones around it, its translation and the word */
-val SkinLyricField = Regex("""\{(line|nextline|prevline|translation|word)\}""", RegexOption.IGNORE_CASE)
+val SkinLyricField: Regex by lazy { Regex("""\{(line|nextline|prevline|translation|word)\}""", RegexOption.IGNORE_CASE) }
 
 /** the song info placeholders: what it's about, its genres, when it came out, who wrote and produced it, its label */
-val SkinSongInfoField = Regex("""\{(about|genres?|released|year|writers|producers|label)\}""", RegexOption.IGNORE_CASE)
+val SkinSongInfoField: Regex by lazy { Regex("""\{(about|genres?|released|year|writers|producers|label)\}""", RegexOption.IGNORE_CASE) }
 
 /** the queue placeholders: what's coming up, what played before, where we are and the queue's name */
-val SkinQueueField = Regex("""\{(next(?:[1-9]|10)?(?:artist|length)?|prev(?:artist|length)?|queue(?:size|position|left|title)?)\}""", RegexOption.IGNORE_CASE)
+val SkinQueueField: Regex by lazy { Regex("""\{(next(?:[1-9]|10)?(?:artist|length)?|prev(?:artist|length)?|queue(?:size|position|left|title)?)\}""", RegexOption.IGNORE_CASE) }
 
 /** the clock and queue placeholders: how far in, how long, wall clock/date for lock screens, what's next and where in the queue */
-val SkinPlayerField = Regex("""\{(elapsed|remaining|length|percent|time|clock|date|shortdate|hour|minute|period|next(?:[1-9]|10)?(?:artist|length)?|prev(?:artist|length)?|queue(?:size|position|left|title)?)\}""", RegexOption.IGNORE_CASE)
+val SkinPlayerField: Regex by lazy { Regex("""\{(elapsed|remaining|length|percent|time|clock|date|shortdate|hour|minute|period|next(?:[1-9]|10)?(?:artist|length)?|prev(?:artist|length)?|queue(?:size|position|left|title)?)\}""", RegexOption.IGNORE_CASE) }
 
 @Immutable
 data class SkinCustomise(val title: String?, val keys: List<String>)

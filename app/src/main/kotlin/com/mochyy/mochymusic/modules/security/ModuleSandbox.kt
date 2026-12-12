@@ -106,14 +106,6 @@ internal object ShaderSecurityGuard {
     const val MaxLoopIterations = 128
     const val MaxEvalCalls = 32
 
-    private val BlockComment = Regex("""/\*[\s\S]*?\*/""")
-    private val LineComment = Regex("""//[^\n]*""")
-    private val ForbiddenDirective = Regex("""^\s*#\s*(include|pragma|extension|version)\b""", setOf(RegexOption.MULTILINE, RegexOption.IGNORE_CASE))
-    private val UnboundedLoop = Regex("""\b(while|do)\s*[\(\{]""")
-    private val ForHeader = Regex("""\bfor\s*\(([^;]*);([^;]*);([^\)]*)\)""")
-    private val NumericLiteral = Regex("""-?\d+""")
-    private val EvalCall = Regex("""\.\s*eval\s*\(""")
-
     /** returns null when safe, or a short reason why the shader was refused */
     fun validate(source: String): String? {
         if (source.isBlank()) return "shader is empty"
@@ -121,34 +113,192 @@ internal object ShaderSecurityGuard {
         if (source.any { (it.code < 0x20 && it != '\n' && it != '\r' && it != '\t') || it.code == 0x7F }) {
             return "shader contains illegal control characters"
         }
-        val stripped = stripComments(source)
-        if (ForbiddenDirective.containsMatchIn(stripped)) {
+        val stripped = stripComments(source) ?: return "unclosed block comment in module shader"
+        if (hasForbiddenDirective(stripped)) {
             return "preprocessor directive not allowed in module shader"
         }
-        if (UnboundedLoop.containsMatchIn(stripped)) {
+        if (hasUnboundedLoop(stripped)) {
             return "unbounded while/do loop not allowed in module shader"
         }
-        val loops = ForHeader.findAll(stripped).toList()
-        if (loops.size > MaxLoops) {
+        val loopConds = collectForLoopConditions(stripped)
+        if (loopConds.size > MaxLoops) {
             return "too many loops in module shader (max $MaxLoops)"
         }
-        for (match in loops) {
-            val cond = match.groupValues[2].trim()
+        for (cond in loopConds) {
             if (cond.isEmpty()) return "unbounded for loop not allowed in module shader"
-            val bounds = NumericLiteral.findAll(cond).mapNotNull { it.value.toIntOrNull() }.toList()
-            if (bounds.any { abs(it) > MaxLoopIterations }) {
+            if (hasExceededLoopBound(cond)) {
                 return "for loop bound exceeds sandbox limit ($MaxLoopIterations)"
             }
         }
-        val evals = EvalCall.findAll(stripped).count()
-        if (evals > MaxEvalCalls) {
+        if (countEvalCalls(stripped) > MaxEvalCalls) {
             return "too many shader sample calls (max $MaxEvalCalls)"
         }
         return null
     }
 
-    private fun stripComments(source: String): String =
-        source.replace(BlockComment, " ").replace(LineComment, " ")
+    private fun isWordChar(c: Char): Boolean =
+        c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '_'
+
+    private fun skipWs(s: String, start: Int): Int {
+        var i = start
+        while (i < s.length && s[i].isWhitespace()) i++
+        return i
+    }
+
+    // strips // and /* ... */ in one pass; returns null on an unclosed /* block comment
+    private fun stripComments(source: String): String? {
+        val n = source.length
+        val out = StringBuilder(n)
+        var i = 0
+        while (i < n) {
+            val c = source[i]
+            if (c == '/' && i + 1 < n) {
+                val next = source[i + 1]
+                if (next == '/') {
+                    out.append(' ')
+                    i += 2
+                    while (i < n && source[i] != '\n') i++
+                    continue
+                }
+                if (next == '*') {
+                    val close = source.indexOf("*/", i + 2)
+                    if (close < 0) return null
+                    out.append(' ')
+                    i = close + 2
+                    continue
+                }
+            }
+            out.append(c)
+            i++
+        }
+        return out.toString()
+    }
+
+    private fun hasForbiddenDirective(code: String): Boolean {
+        val n = code.length
+        var atLineStart = true
+        var i = 0
+        while (i < n) {
+            val c = code[i]
+            if (c == '\n') {
+                atLineStart = true
+                i++
+                continue
+            }
+            if (c.isWhitespace()) {
+                i++
+                continue
+            }
+            if (atLineStart && c == '#') {
+                val wordStart = skipWs(code, i + 1)
+                var j = wordStart
+                while (j < n && isWordChar(code[j])) j++
+                val len = j - wordStart
+                if ((len == 7 && code.regionMatches(wordStart, "include", 0, 7, ignoreCase = true)) ||
+                    (len == 6 && code.regionMatches(wordStart, "pragma", 0, 6, ignoreCase = true)) ||
+                    (len == 9 && code.regionMatches(wordStart, "extension", 0, 9, ignoreCase = true)) ||
+                    (len == 7 && code.regionMatches(wordStart, "version", 0, 7, ignoreCase = true))
+                ) {
+                    return true
+                }
+                atLineStart = false
+                i = j
+                continue
+            }
+            atLineStart = false
+            i++
+        }
+        return false
+    }
+
+    private fun hasUnboundedLoop(code: String): Boolean {
+        val n = code.length
+        var i = 0
+        while (i < n) {
+            if (!isWordChar(code[i])) {
+                i++
+                continue
+            }
+            val start = i
+            while (i < n && isWordChar(code[i])) i++
+            val len = i - start
+            val isLoop = (len == 5 && code.regionMatches(start, "while", 0, 5)) ||
+                (len == 2 && code.regionMatches(start, "do", 0, 2))
+            if (isLoop) {
+                val next = skipWs(code, i)
+                if (next < n && (code[next] == '(' || code[next] == '{')) return true
+            }
+        }
+        return false
+    }
+
+    private fun collectForLoopConditions(code: String): List<String> {
+        val conds = ArrayList<String>(MaxLoops + 1)
+        val n = code.length
+        var i = 0
+        while (i < n) {
+            if (!isWordChar(code[i])) {
+                i++
+                continue
+            }
+            val start = i
+            while (i < n && isWordChar(code[i])) i++
+            if (i - start == 3 && code.regionMatches(start, "for", 0, 3)) {
+                val open = skipWs(code, i)
+                if (open < n && code[open] == '(') {
+                    val semi1 = code.indexOf(';', open + 1)
+                    val semi2 = if (semi1 >= 0) code.indexOf(';', semi1 + 1) else -1
+                    val close = if (semi2 >= 0) code.indexOf(')', semi2 + 1) else -1
+                    if (close >= 0) {
+                        conds.add(code.substring(semi1 + 1, semi2).trim())
+                        i = close + 1
+                        if (conds.size > MaxLoops) break
+                    }
+                }
+            }
+        }
+        return conds
+    }
+
+    private fun hasExceededLoopBound(cond: String): Boolean {
+        val n = cond.length
+        var i = 0
+        while (i < n) {
+            val c = cond[i]
+            val isNeg = c == '-' && i + 1 < n && cond[i + 1] in '0'..'9'
+            if (isNeg || c in '0'..'9') {
+                val start = i
+                i++
+                while (i < n && cond[i] in '0'..'9') i++
+                val value = cond.substring(start, i).toIntOrNull()
+                if (value != null && (value == Int.MIN_VALUE || abs(value) > MaxLoopIterations)) return true
+            } else {
+                i++
+            }
+        }
+        return false
+    }
+
+    private fun countEvalCalls(code: String): Int {
+        val n = code.length
+        var count = 0
+        var i = 0
+        while (i < n) {
+            val dot = code.indexOf('.', i)
+            if (dot < 0) break
+            val afterDot = skipWs(code, dot + 1)
+            if (afterDot + 4 <= n && code.regionMatches(afterDot, "eval", 0, 4)) {
+                val afterEval = skipWs(code, afterDot + 4)
+                if (afterEval < n && code[afterEval] == '(') {
+                    count++
+                    i = afterEval + 1
+                    continue
+                }
+            }
+            i = dot + 1
+        }
+        return count
+    }
 }
 
 // strict allowlist of routes a module caller, button, menu item or custom settings page may open, blocks login, backup, proxy, cipher, imports, diagnostics and any unknown or traversed route

@@ -85,12 +85,13 @@ internal object SkinAnimationParser {
     fun easing(raw: String?): Easing? {
         val text = raw?.trim()?.lowercase() ?: return null
         if (text.startsWith("cubic-bezier(") || text.startsWith("cubicbezier(")) {
-            val n = NumberPattern.findAll(text.substringAfter('(')).mapNotNull { it.value.toFloatOrNull() }.toList()
+            val open = text.indexOf('(')
+            val n = extractNumbers(text, open + 1, limit = 5)
             if (n.size != 4) return null
             return CubicBezierEasing(n[0].coerceIn(0f, 1f), n[1].coerceIn(-2f, 3f), n[2].coerceIn(0f, 1f), n[3].coerceIn(-2f, 3f))
         }
         if (text.startsWith("steps(")) {
-            val count = NumberPattern.find(text)?.value?.toFloatOrNull()?.toInt()?.coerceIn(1, 60) ?: return null
+            val count = extractNumbers(text, startIndex = 0, limit = 1).firstOrNull()?.toInt()?.coerceIn(1, 60) ?: return null
             return Easing { t -> if (t >= 1f) 1f else floor(t * count) / count }
         }
         return when (text.replace("-", "").replace("_", "").replace(" ", "")) {
@@ -230,7 +231,29 @@ internal object SkinAnimationParser {
         if (t <= 0f || t >= 1f) t else (2.0.pow(-10.0 * t) * sin((t * 10.0 - 0.75) * (2.0 * PI / 3.0)) + 1.0).toFloat()
     }
 
-    private val NumberPattern = Regex("""-?\d+(?:\.\d+)?""")
+    private fun extractNumbers(text: String, startIndex: Int, limit: Int): List<Float> {
+        val out = ArrayList<Float>(limit)
+        val n = text.length
+        var i = startIndex
+        while (i < n && out.size < limit) {
+            val c = text[i]
+            val isNeg = c == '-' && i + 1 < n && text[i + 1] in '0'..'9'
+            if (isNeg || c in '0'..'9') {
+                val start = i
+                i++
+                while (i < n && text[i] in '0'..'9') i++
+                if (i + 1 < n && text[i] == '.' && text[i + 1] in '0'..'9') {
+                    i++
+                    while (i < n && text[i] in '0'..'9') i++
+                }
+                text.substring(start, i).toFloatOrNull()?.let(out::add)
+            } else {
+                i++
+            }
+        }
+        return out
+    }
+
     const val MaxBlur = 60f
     private const val MaxLibrary = 24
     private const val MaxFrames = 24

@@ -61,7 +61,7 @@ internal object SkinParser {
         val parsedMenuStyle = SkinExtrasParser.menuStyle(menu)
         // "sheets": { "eq": { "look": "own", "blocks": [...] } }, each by an id the callers name
         val parsedSheets = (sheets as? JsonObject).orEmpty().entries
-            .mapNotNull { (id, o) -> id.trim().lowercase().takeIf { PageId.matches(it) }?.let { key -> (o as? JsonObject)?.let { SkinPlayerParser.sheet(key, it, moduleName, fromZip) } } }
+            .mapNotNull { (id, o) -> id.trim().lowercase().takeIf(::isValidPageId)?.let { key -> (o as? JsonObject)?.let { SkinPlayerParser.sheet(key, it, moduleName, fromZip) } } }
             .distinctBy { it.id }
             .take(MaxSheets)
         val parsedTheme = SkinThemeParser.theme(theme, fromZip)
@@ -141,7 +141,7 @@ internal object SkinParser {
     // ---- pages --------------------------------------------------------------------------------
 
     private fun page(o: JsonObject, fromZip: Boolean): SkinPage? {
-        val id = o.string("id")?.lowercase()?.takeIf { PageId.matches(it) } ?: return null
+        val id = o.string("id")?.lowercase()?.takeIf(::isValidPageId) ?: return null
         val blocks = pageBlocks(o["blocks"], fromZip, depth = 0)
         if (blocks.isEmpty()) return null
         val bgRaw = o["background"]
@@ -176,7 +176,7 @@ internal object SkinParser {
     // "album" or ["local_playlist", "online_playlist"]: the names of mochy's pages this one opens in place of
     private fun replaces(element: JsonElement?): List<String> {
         val list = (element as? JsonArray)?.toList() ?: listOfNotNull(element)
-        return list.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase()?.takeIf { name -> PageName.matches(name) } }.distinct().take(MaxReplaces)
+        return list.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase()?.takeIf(::isValidPageName) }.distinct().take(MaxReplaces)
     }
 
     private fun pageBlocks(element: JsonElement?, fromZip: Boolean, depth: Int, inCard: Boolean = false): List<PageBlock> =
@@ -508,21 +508,21 @@ internal object SkinParser {
     }
 
     fun actionTarget(o: JsonObject): ActionTarget? {
-        o.string("link")?.takeIf { ModuleUrlGuard.isSafeRemoteUrl(it.replace(Regex("""\{[a-zA-Z0-9_]+\}"""), "x").replace(" ", "%20")) }
+        o.string("link")?.takeIf { ModuleUrlGuard.isSafeRemoteUrl(sanitizeLinkForCheck(it)) }
             ?.let { return ActionTarget.Link(it) }
         // "sheet": "sleepTimer" for a built-in sheet, or "sheet": "page:my_page" / "sheetPage": "my_page" for a module page inside a PopupSheet
-        o.string("sheetPage")?.lowercase()?.takeIf { PageId.matches(it) }
+        o.string("sheetPage")?.lowercase()?.takeIf(::isValidPageId)
             ?.let { return ActionTarget.Sheet(SheetKind.ModulePage, it) }
         o.string("sheet")?.let { raw ->
             val builtin = SkinExtrasParser.sheetKind(raw)
             if (builtin != null) return ActionTarget.Sheet(builtin)
             val pageId = raw.trim().lowercase().removePrefix("page:")
-            if (PageId.matches(pageId)) return ActionTarget.Sheet(SheetKind.ModulePage, pageId)
+            if (isValidPageId(pageId)) return ActionTarget.Sheet(SheetKind.ModulePage, pageId)
         }
         // "openSheet": "eq" opens the module's own sheet of that id over the player
-        o.string("openSheet")?.trim()?.lowercase()?.takeIf { PageId.matches(it) }?.let { return ActionTarget.ModuleSheet(it) }
+        o.string("openSheet")?.trim()?.lowercase()?.takeIf(::isValidPageId)?.let { return ActionTarget.ModuleSheet(it) }
         o.string("route")?.let { SafeModuleRoutes.sanitize(it) }?.let { return ActionTarget.Route(it) }
-        o.string("page")?.lowercase()?.takeIf { PageId.matches(it) }?.let { return ActionTarget.Page(it) }
+        o.string("page")?.lowercase()?.takeIf(::isValidPageId)?.let { return ActionTarget.Page(it) }
         o.string("search")?.take(120)?.let { return ActionTarget.Search(it) }
         // toggle or set one of the module's own settings: "toggle": "glow" or "set": { "key": "tab", "value": "songs" }
         o.string("toggle")?.trim()?.takeIf { it.isNotEmpty() && !it.startsWith("$") }?.let { return ActionTarget.SetField(it.take(60), null) }
@@ -541,9 +541,48 @@ internal object SkinParser {
         return null
     }
 
-    private val PageId = Regex("[a-z0-9_-]{1,40}")
+    private fun isValidPageId(id: String): Boolean {
+        if (id.isEmpty() || id.length > 40) return false
+        for (c in id) {
+            if (c !in 'a'..'z' && c !in '0'..'9' && c != '_' && c != '-') return false
+        }
+        return true
+    }
+
     // a page's name as a route writes it, with no arguments: album, local_playlist, library/songs
-    private val PageName = Regex("[a-z0-9_/]{1,60}")
+    private fun isValidPageName(name: String): Boolean {
+        if (name.isEmpty() || name.length > 60) return false
+        for (c in name) {
+            if (c !in 'a'..'z' && c !in '0'..'9' && c != '_' && c != '/') return false
+        }
+        return true
+    }
+
+    // substitutes {token} placeholders with "x" and encodes spaces before url validation
+    private fun sanitizeLinkForCheck(raw: String): String {
+        if ('{' !in raw) return raw.replace(" ", "%20")
+        val n = raw.length
+        val out = StringBuilder(n)
+        var i = 0
+        while (i < n) {
+            val c = raw[i]
+            if (c == '{') {
+                var j = i + 1
+                while (j < n && (raw[j] in 'a'..'z' || raw[j] in 'A'..'Z' || raw[j] in '0'..'9' || raw[j] == '_')) {
+                    j++
+                }
+                if (j > i + 1 && j < n && raw[j] == '}') {
+                    out.append('x')
+                    i = j + 1
+                    continue
+                }
+            }
+            if (c == ' ') out.append("%20") else out.append(c)
+            i++
+        }
+        return out.toString()
+    }
+
     private const val MaxReplaces = 8
     private const val MaxSongs = 500
     private const val MaxPages = 20

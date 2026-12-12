@@ -59,6 +59,7 @@ internal fun ModuleChromeGlass(
     surface: ChromeSurface,
     modifier: Modifier = Modifier,
     pill: ((Size) -> ChromePill?)? = null,
+    obscured: (() -> Boolean)? = null,
 ) {
     val density = LocalDensity.current
     val accent = androidx.compose.material3.MaterialTheme.colorScheme.primary.toArgb()
@@ -107,6 +108,7 @@ internal fun ModuleChromeGlass(
                     renderEffect = cache.effect
                 },
         ) {
+            if (obscured?.invoke() == true) return@Canvas
             // reading generation makes discard/resume redraw instead of leaving a transparent bar
             state.drawGeneration
             val node = state.renderNode

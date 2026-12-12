@@ -8,7 +8,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
@@ -16,8 +15,10 @@ import androidx.compose.ui.graphics.layer.CompositingStrategy
 import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
@@ -28,7 +29,7 @@ import kotlin.math.roundToInt
 internal const val SoftLightFill = 0.6f
 
 // a copy this faint isn't drawn at all, so a settled line pays for one layer, not two
-private const val HiddenCopyAlpha = 0.002f
+internal const val HiddenCopyAlpha = 0.002f
 
 // soft light only exists as a layer blend from android 10, older phones keep the plain dimmed lines
 internal val SoftLightSupported: Boolean
@@ -50,32 +51,54 @@ class LyricsBackdropBlend internal constructor(
 ) {
     internal var list: LayoutCoordinates? = null
 
-    // the fade across a row in its own pixels, or null while the row sits in the clear middle of the list
-    internal fun maskFor(scope: DrawScope, row: LayoutCoordinates?): Brush? {
+    // native shader + matrix updated in-place per row to avoid Brush/ShaderBrush.createdSize allocations and sub-pixel canvas scaling
+    private val maskShader = android.graphics.LinearGradient(
+        0f,
+        0f,
+        0f,
+        1f,
+        intArrayOf(0, android.graphics.Color.BLACK, android.graphics.Color.BLACK, 0),
+        floatArrayOf(0f, topFadeEnd, bottomFadeStart, 1f),
+        android.graphics.Shader.TileMode.CLAMP,
+    )
+    private val maskMatrix = android.graphics.Matrix()
+    private val maskPaint = android.graphics.Paint().apply {
+        shader = maskShader
+        xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_IN)
+    }
+
+    internal fun drawMask(scope: DrawScope, startY: Float, endY: Float) {
+        val span = endY - startY
+        if (span < 1f) return
+        maskMatrix.setScale(1f, span)
+        maskMatrix.postTranslate(0f, startY)
+        maskShader.setLocalMatrix(maskMatrix)
+        scope.drawIntoCanvas {
+            it.nativeCanvas.drawRect(0f, 0f, scope.size.width, scope.size.height, maskPaint)
+        }
+    }
+
+    // writes the fade's [startY, endY] in row pixels into outRange, returning true only while the row sits in a fade zone
+    internal fun fadeRangeFor(scope: DrawScope, row: LayoutCoordinates?, outRange: FloatArray): Boolean {
         track()
-        val list = list?.takeIf { it.isAttached } ?: return null
-        val rowCoords = row?.takeIf { it.isAttached } ?: return null
+        val list = list?.takeIf { it.isAttached } ?: return false
+        val rowCoords = row?.takeIf { it.isAttached } ?: return false
         val listHeight = list.size.height.toFloat()
         val rowHeight = scope.size.height
-        if (listHeight <= 1f || rowHeight <= 1f) return null
+        if (listHeight <= 1f || rowHeight <= 1f) return false
         val top = list.localPositionOf(rowCoords, Offset.Zero).y
         val bottom = list.localPositionOf(rowCoords, Offset(0f, rowHeight)).y
-        if (!top.isFinite() || !bottom.isFinite()) return null
-        if (top >= listHeight * topFadeEnd && bottom <= listHeight * bottomFadeStart) return null
-        if (bottom - top < 1f) return null
+        if (!top.isFinite() || !bottom.isFinite()) return false
+        if (top >= listHeight * topFadeEnd && bottom <= listHeight * bottomFadeStart) return false
+        if (bottom - top < 1f) return false
         // list pixels to row pixels, so a row that's zoomed or still sliding in gets the fade where it really is
         val rowPerList = rowHeight / (bottom - top)
         val startY = -top * rowPerList
         val endY = (listHeight - top) * rowPerList
-        if (!startY.isFinite() || !endY.isFinite() || endY - startY < 1f) return null
-        return Brush.verticalGradient(
-            0f to Color.Transparent,
-            topFadeEnd to Color.Black,
-            bottomFadeStart to Color.Black,
-            1f to Color.Transparent,
-            startY = startY,
-            endY = endY,
-        )
+        if (!startY.isFinite() || !endY.isFinite() || endY - startY < 1f) return false
+        outRange[0] = startY
+        outRange[1] = endY
+        return true
     }
 }
 
@@ -85,15 +108,16 @@ internal fun Modifier.lyricsEdgeFade(blend: LyricsBackdropBlend?): Modifier {
     if (blend == null) return this
     val layer = rememberGraphicsLayer()
     val coords = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    val fadeRange = remember { FloatArray(2) }
     return this
         .onPlaced { coords[0] = it }
         .drawWithContent {
             if (size.width < 1f || size.height < 1f) return@drawWithContent
-            val mask = blend.maskFor(this, coords[0])
-            if (mask == null) {
+            val hasMask = blend.fadeRangeFor(this, coords[0], fadeRange)
+            if (!hasMask) {
                 drawContent()
             } else {
-                drawCopy(layer, alpha = 1f, blendMode = BlendMode.SrcOver, blur = null, mask = mask)
+                drawCopy(layer, alpha = 1f, blendMode = BlendMode.SrcOver, blur = null, maskBlend = blend, maskStartY = fadeRange[0], maskEndY = fadeRange[1])
             }
         }
 }
@@ -117,25 +141,30 @@ internal fun Modifier.softLightLine(
     val lit = if (needsLitLayer) rememberGraphicsLayer() else null
     val boosted = if (needsBoostLayer) rememberGraphicsLayer() else null
     val coords = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    val fadeRange = remember { FloatArray(2) }
     return this
         .onPlaced { coords[0] = it }
         .drawWithContent {
             if (size.width < 1f || size.height < 1f) return@drawWithContent
             moving()
-            val mask = blend.maskFor(this, coords[0])
+            val hasMask = blend.fadeRangeFor(this, coords[0], fadeRange)
+            val maskBlend = if (hasMask) blend else null
+            val maskStartY = fadeRange[0]
+            val maskEndY = fadeRange[1]
             val effect = blur()
             val softShare = softAlpha()
             val litShare = litAlpha()
             if (softShare > HiddenCopyAlpha) {
-                drawCopy(soft, softShare, BlendMode.Softlight, effect, mask, boostFilterFor(softBoost()), boosted)
+                drawCopy(soft, softShare, BlendMode.Softlight, effect, maskBlend, maskStartY, maskEndY, boostFilterFor(softBoost()), boosted)
             }
             if (litShare > HiddenCopyAlpha) {
-                if (litShare >= 0.999f && effect == null && mask == null) {
+                if (litShare >= 0.999f && effect == null && !hasMask) {
                     drawContent()
                 } else if (lit != null) {
-                    drawCopy(lit, litShare, BlendMode.SrcOver, effect, mask)
-                } else {
-                    drawCopy(soft, litShare, BlendMode.SrcOver, effect, mask)
+                    drawCopy(lit, litShare, BlendMode.SrcOver, effect, maskBlend, maskStartY, maskEndY)
+                } else if (softShare <= HiddenCopyAlpha) {
+                    // never reuse soft in the same frame after it was already drawn, or mutating its RenderNode clobbers the soft-lit copy
+                    drawCopy(soft, litShare, BlendMode.SrcOver, effect, maskBlend, maskStartY, maskEndY)
                 }
             }
         }
@@ -146,7 +175,9 @@ private fun ContentDrawScope.drawCopy(
     alpha: Float,
     blendMode: BlendMode,
     blur: RenderEffect?,
-    mask: Brush?,
+    maskBlend: LyricsBackdropBlend?,
+    maskStartY: Float = 0f,
+    maskEndY: Float = 1f,
     boost: ColorFilter? = null,
     boostLayer: GraphicsLayer? = null,
 ) {
@@ -154,7 +185,7 @@ private fun ContentDrawScope.drawCopy(
     layer.blendMode = blendMode
     layer.renderEffect = blur
     // the fade wipes out whatever is under it, so the copy needs its own buffer even when nothing else asks for one
-    layer.compositingStrategy = if (mask != null) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+    layer.compositingStrategy = if (maskBlend != null) CompositingStrategy.Offscreen else CompositingStrategy.Auto
     layer.record {
         if (boost != null && boostLayer != null) {
             // lifted inside, since on the copy itself the lift ran after its fade, share and blur and undid them: lines stayed bright in the top fade, then snapped dim
@@ -164,7 +195,7 @@ private fun ContentDrawScope.drawCopy(
         } else {
             this@drawCopy.drawContent()
         }
-        if (mask != null) drawRect(brush = mask, blendMode = BlendMode.DstIn)
+        maskBlend?.drawMask(this, maskStartY, maskEndY)
     }
     drawLayer(layer)
 }

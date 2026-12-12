@@ -39,10 +39,12 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
@@ -304,8 +306,8 @@ fun LyricsGlowLine(
     val rowCoords = remember { arrayOfNulls<androidx.compose.ui.layout.LayoutCoordinates>(1) }
     val tapPadPx = with(androidx.compose.ui.platform.LocalDensity.current) { LyricsTapPadH.toPx() }
 
-    // a derived flag reading waveAmplitudeState.value, so the fade doesn't recompose the line on every frame
-    val waveLingers by remember(waveAmplitudeState) { derivedStateOf { waveAmplitudeState.value > 0.01f } }
+    // match HiddenCopyAlpha so lit and boosted layers stay allocated until softLightLine stops drawing the lit copy, preventing active->past flicker
+    val waveLingers by remember(waveAmplitudeState) { derivedStateOf { waveAmplitudeState.value > HiddenCopyAlpha } }
     val sweepActive = !words.isNullOrEmpty() && (state == LyricsLineState.ACTIVE || waveLingers)
     val karaokeActive = sweepActive && leadText.isNotEmpty()
     val litOrLingering = state == LyricsLineState.ACTIVE || waveLingers
@@ -967,8 +969,26 @@ internal fun KaraokeSweepText(
     ).withLetterMotionFeatures(wordMotion)
 
     val layoutHolder = remember(text) { arrayOfNulls<TextLayoutResult>(1) }
-
     val sung = remember(text) { Path() }
+    val edgeShader = remember {
+        android.graphics.LinearGradient(
+            0f,
+            0f,
+            1f,
+            0f,
+            android.graphics.Color.BLACK,
+            0,
+            android.graphics.Shader.TileMode.CLAMP,
+        )
+    }
+    val edgeMatrix = remember { android.graphics.Matrix() }
+    val edgePaint = remember(edgeShader) {
+        android.graphics.Paint().apply {
+            shader = edgeShader
+            xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_IN)
+        }
+    }
+
     // the sweep moves before composition each frame, so the lit copy joins on the very frame it starts; lines still to come skip its layout and layer, which made the lyrics page stall as it opened
     val reached by remember(head) { derivedStateOf { head.offset.floatValue > 0f } }
 
@@ -1076,33 +1096,59 @@ internal fun KaraokeSweepText(
                             }
                             val toX = headX + EdgeLeadPx * flow
 
-                            sung.rewind()
-                            for (line in 0..headLine) {
-                                var left = layout.getLineLeft(line) - reach
-                                var right = layout.getLineRight(line) + reach
-                                // the head's own line is lit from where it starts up to the head
-                                if (line == headLine && headOffset < len) {
+                            // use single gpu scissor clipRect for single-line / finished lines; keep single-pass clipPath only for multi-line partial sweeps to avoid inter-line seams
+                            if (headOffset >= len) {
+                                clipRect(
+                                    left = -reach,
+                                    top = topOf(0),
+                                    right = size.width + reach,
+                                    bottom = bottomOf(lastLine),
+                                ) { this@drawWithContent.drawContent() }
+                            } else {
+                                if (headLine == 0) {
+                                    var left = layout.getLineLeft(0) - reach
+                                    var right = layout.getLineRight(0) + reach
                                     if (rtl) left = maxOf(toX, left) else right = minOf(toX, right)
+                                    if (right > left) {
+                                        clipRect(
+                                            left = left,
+                                            top = lineTop,
+                                            right = right,
+                                            bottom = lineBottom,
+                                        ) { this@drawWithContent.drawContent() }
+                                    }
+                                } else {
+                                    sung.rewind()
+                                    for (line in 0..headLine) {
+                                        var left = layout.getLineLeft(line) - reach
+                                        var right = layout.getLineRight(line) + reach
+                                        // the head's own line is lit from where it starts up to the head
+                                        if (line == headLine) {
+                                            if (rtl) left = maxOf(toX, left) else right = minOf(toX, right)
+                                        }
+                                        if (right > left) {
+                                            sung.addRect(Rect(left, topOf(line), right, bottomOf(line)))
+                                        }
+                                    }
+                                    clipPath(sung) { this@drawWithContent.drawContent() }
                                 }
-                                if (right > left) {
-                                    sung.addRect(Rect(left, topOf(line), right, bottomOf(line)))
+
+                                val spanX = toX - fromX
+                                val lineH = lineBottom - lineTop
+                                if (kotlin.math.abs(spanX) > 0.01f && lineH > 0f) {
+                                    edgeMatrix.setScale(spanX, 1f)
+                                    edgeMatrix.postTranslate(fromX, 0f)
+                                    edgeShader.setLocalMatrix(edgeMatrix)
+                                    drawIntoCanvas {
+                                        it.nativeCanvas.drawRect(
+                                            minOf(fromX, toX),
+                                            lineTop,
+                                            maxOf(fromX, toX),
+                                            lineBottom,
+                                            edgePaint,
+                                        )
+                                    }
                                 }
-                            }
-
-                            clipPath(sung) { this@drawWithContent.drawContent() }
-
-                            if (headOffset < len) {
-                                drawRect(
-                                    brush = Brush.horizontalGradient(
-                                        0f to Color.Black,
-                                        1f to Color.Transparent,
-                                        startX = fromX,
-                                        endX = toX,
-                                    ),
-                                    topLeft = Offset(minOf(fromX, toX), lineTop),
-                                    size = Size(kotlin.math.abs(toX - fromX), lineBottom - lineTop),
-                                    blendMode = BlendMode.DstIn,
-                                )
                             }
                         },
                 )

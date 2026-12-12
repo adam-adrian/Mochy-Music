@@ -432,6 +432,8 @@ fun MorphingCover(
     ambient: AmbientColors? = null,
     // the new flagship's cover frosts into the backdrop by itself, so nothing is mirrored under it
     frostedCover: Boolean = false,
+    // skips off-screen mini-player glass blur while the sheet is dismissed below the viewport
+    isDismissedProvider: () -> Boolean = { false },
 ) {
     val playerConnection = LocalPlayerConnection.current
     val density = LocalDensity.current
@@ -441,6 +443,8 @@ fun MorphingCover(
 
     // without blur the seam can't soften the edge to edge cover's bottom, so the cover fades its own bottom edge out instead
     val coverBlur = rememberCoverBlurAvailable()
+    // cover frost runs on android 10-11 via fallback gl blur, so gate glassRoot recording on glass blur availability rather than api 31 coverBlur
+    val glassBlur = com.mochyy.mochymusic.ui.component.rememberGlassBlurAvailable()
     // the new flagship's sharp cover fades out at its bottom into a blurred copy of itself behind it
     val fadeCoverEdge = (!coverBlur || frostedCover) && coverStyle == PlayerCoverStyle.EDGE_TO_EDGE
 
@@ -680,13 +684,22 @@ fun MorphingCover(
     // the mini player's press tilt is the sheet's own now, so it tilts the pill's outline with what's in it and eases out into the open
     Box(
         modifier = modifier
-            .glassRoot(glassState, isActive = { !alternateStyle && progressProvider() > 0.001f && (!editMode || glassActiveInEdit()) })
+            .glassRoot(
+                glassState,
+                isActive = {
+                    !alternateStyle && progressProvider() > 0.001f && (
+                        (editMode && glassActiveInEdit()) ||
+                            (!editMode && coverStyle == PlayerCoverStyle.EDGE_TO_EDGE && glassBlur && lyricsProgressProvider() < 1f)
+                        )
+                },
+            )
     ) {
 
         SheetPillGlass(
             progressProvider = progressProvider,
             endpointsPx = endpointsPx,
             pureBlack = pureBlack,
+            isDismissedProvider = isDismissedProvider,
         )
 
         // a look's own mini player draws in the pill in place of mochy's words and buttons; the cover stays mochy's, so it still grows into the player
@@ -936,12 +949,13 @@ fun MorphingCover(
                     )
             ) {
 
-                // what the new flagship's sharp cover fades into: only visible once the sharp cover's bottom fade starts past halfway open
+                // what the new flagship's sharp cover fades into: mounted as soon as the sheet opens so it doesn't stall mid-spring at 48%, and shown only past halfway
                 if (frostedCover && isEdgeToEdge && coverBlur) {
-                    val showBlurredUnder by remember { derivedStateOf { progressProvider() > 0.48f } }
-                    if (showBlurredUnder) Box(
+                    val mountBlurredUnder by remember { derivedStateOf { progressProvider() > 0.001f } }
+                    if (mountBlurredUnder) Box(
                         modifier = Modifier
                             .fillMaxSize()
+                            .graphicsLayer { alpha = if (progressProvider() > 0.48f) 1f else 0f }
                             .coverMorphFade(
                                 sides = {
                                     coverMorphSideFade(progressProvider()) * (1f - lyricsProgressProvider()).coerceIn(0f, 1f)
@@ -1845,6 +1859,7 @@ private fun SheetPillGlass(
     progressProvider: () -> Float,
     endpointsPx: MorphEndpointsPx,
     pureBlack: Boolean,
+    isDismissedProvider: () -> Boolean = { false },
 ) {
     val glassState = LocalGlassState.current ?: remember { GlassState() }
     // outside the mount check, so the wash keeps its place while the glass comes and goes
@@ -1855,6 +1870,10 @@ private fun SheetPillGlass(
     val mountedHolder = remember { booleanArrayOf(true) }
     val mounted by remember(merged) {
         derivedStateOf {
+            if (isDismissedProvider()) {
+                mountedHolder[0] = false
+                return@derivedStateOf false
+            }
             val progress = progressProvider()
             val next = when {
                 merged && progress <= 0f -> false

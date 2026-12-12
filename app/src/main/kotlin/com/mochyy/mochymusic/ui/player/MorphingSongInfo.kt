@@ -19,6 +19,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -85,7 +87,24 @@ fun MorphingSongInfo(
     val headerWidth = (screenWidth - TargetX - HeaderEndMargin).coerceAtLeast(0.dp)
     val headerWidthPx = with(density) { headerWidth.toPx() }
     val layoutWidth = maxOf(headerWidth / minOf(titleEndScale, artistEndScale), screenWidth)
-    val window = remember { TitleWindow() }
+    val fadeShader = remember {
+        android.graphics.LinearGradient(
+            0f,
+            0f,
+            1f,
+            0f,
+            android.graphics.Color.BLACK,
+            0,
+            android.graphics.Shader.TileMode.CLAMP,
+        )
+    }
+    val fadeMatrix = remember { android.graphics.Matrix() }
+    val fadePaint = remember(fadeShader) {
+        android.graphics.Paint().apply {
+            shader = fadeShader
+            xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_IN)
+        }
+    }
 
     Column(
         modifier = modifier
@@ -114,11 +133,14 @@ fun MorphingSongInfo(
                     clipRect(right = shownWidth) { this@drawWithContent.drawContent() }
                     val headerFade = androidx.compose.ui.util.lerp(TitleEndFade.toPx(), ChipEndFade.toPx(), chip)
                     val fadePx = androidx.compose.ui.util.lerp(RowEndFade.toPx(), headerFade, progress)
-                    drawRect(
-                        brush = window.fadeAt(shownWidth, fadePx),
-                        size = size.copy(width = shownWidth),
-                        blendMode = BlendMode.DstIn,
-                    )
+                    val fadeStart = (shownWidth - fadePx).coerceAtLeast(0f)
+                    val fadeSpan = (shownWidth - fadeStart).coerceAtLeast(1f)
+                    fadeMatrix.setScale(fadeSpan, 1f)
+                    fadeMatrix.postTranslate(fadeStart, 0f)
+                    fadeShader.setLocalMatrix(fadeMatrix)
+                    drawIntoCanvas {
+                        it.nativeCanvas.drawRect(0f, 0f, shownWidth, size.height, fadePaint)
+                    }
                 }
         ) {
             Text(
@@ -169,28 +191,6 @@ fun MorphingSongInfo(
                 )
             }
         }
-    }
-}
-
-/** The fade at the end of the title's window, built again only when the window's width changes. */
-private class TitleWindow {
-    private var width = -1f
-    private var brush: Brush = Brush.horizontalGradient(listOf(Color.Black, Color.Black))
-
-    private var fade = -1f
-
-    fun fadeAt(shownWidth: Float, fadePx: Float): Brush {
-        if (shownWidth != width || fadePx != fade) {
-            width = shownWidth
-            fade = fadePx
-            brush = Brush.horizontalGradient(
-                0f to Color.Black,
-                1f to Color.Transparent,
-                startX = (shownWidth - fadePx).coerceAtLeast(0f),
-                endX = shownWidth.coerceAtLeast(1f),
-            )
-        }
-        return brush
     }
 }
 
